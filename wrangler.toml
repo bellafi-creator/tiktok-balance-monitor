@@ -1,0 +1,8 @@
+name = "tiktok-token-worker"
+main = "worker/index.js"
+compatibility_date = "2026-11-26"
+
+# 每 12 小时尝试用 refresh_token 续期（UTC 00:00 / 12:00 = 北京 08:00 / 20:00）
+# 应用未过审、没有 refresh_token 时，scheduled 会跳过并写日志，不影响现有 token。
+[triggers]
+crons = ["0 */12 * * *"]
