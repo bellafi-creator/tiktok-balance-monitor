@@ -1,23 +1,23 @@
 /**
- * TikTok 余额监控 — 托管 OAuth 收口 Worker（加密存储版）
+ * TikTok token 托管 Worker（加密存储 + 可选自动刷新）
  *
- * 安全模型：仓库保持 Public，写入 data/tiktok_token.json 的内容是 AES-GCM 密文。
- * 密钥由 Cloudflare Worker 环境变量 WORKER_KEY（+ TT_APP_SECRET）派生，
- * 不在仓库里、不出现在任何日志或响应里。
- * 即使有人公开读取该文件，没有 WORKER_KEY 也无法还原 access_token。
+ * 兼容 03 余额监控与 02 GMV 导出：两端都通过 GET /token?key=WORKER_KEY 取 token。
  *
  * 端点：
- *   GET /callback?auth_code=xxx   TikTok 授权回调，换 token 并加密存入仓库
- *   GET /token?key=WORKER_KEY     解密后返回 { "token": "..." } 供 GitHub Actions 拉取
- *   GET /                         健康检查（不回显任何密钥/token）
+ *   GET /                  健康检查
+ *   GET /login             302 跳转到 TikTok 授权页（redirect_uri = 本 Worker /callback）
+ *   GET /callback?auth_code=xxx   OAuth 回调，换 token 并加密存入 GitHub
+ *   GET /token?key=WORKER_KEY     解密返回 { token, expires_at }（供 02/03 拉取）
+ *   GET /refresh?key=WORKER_KEY   有 refresh_token 时立即续期；没有则返回 428
+ *   Cron Trigger              每 12 小时自动调用 /refresh 逻辑（需在 wrangler.toml 配置）
  *
- * 需要的 Worker 环境变量（与旧版完全相同，零新增配置）：
- *   TT_APP_ID, TT_APP_SECRET, WORKER_KEY   （已配置）
- *   GH_PAT   —— GitHub Fine-grained PAT（Contents: Read and write）
+ * 安全模型：GitHub 仓库里存的是 AES-GCM 密文；密钥由 WORKER_KEY + TT_APP_SECRET 派生。
+ * 没有 WORKER_KEY 既不能读 token，也不能调 /token、/refresh。
  *
- * 与旧版差异：仅 /callback 写入前加密、/token 读取后解密；
- * REPO / TOKEN_PATH / ghPut / ghGet 全部不变，PAT 范围与 workflow 无需改动。
+ * Worker 环境变量：
+ *   TT_APP_ID, TT_APP_SECRET, WORKER_KEY, GH_PAT
  */
+const TT_AUTH_URL = "https://ads.tiktok.com/marketing_api/auth";
 const TT_API = "https://business-api.tiktok.com/open_api/v1.3";
 const GH_API = "https://api.github.com";
 const REPO = "bellafi-creator/tiktok-script-extractor";
@@ -26,11 +26,10 @@ const ENC_VERSION = 1;
 
 function html(body, status = 200) {
   return new Response(
-    `<!doctype html><html lang="zh"><head><meta charset="utf-8"><title>token capture</title>
+    `<!doctype html><html lang="zh"><head><meta charset="utf-8"><title>TikTok token worker</title>
      <style>body{font-family:-apple-system,system-ui,sans-serif;padding:48px;color:#1a1a1a}
-     .ok{color:#0a8f3c}</style></head>
-     <body><h2>${body}</h2>
-     <p style="color:#888;font-size:13px">TikTok 余额监控 · 托管 OAuth 收口（加密存储）</p></body></html>`,
+     .muted{color:#888;font-size:13px}</style></head>
+     <body><h2>${body}</h2><p class="muted">TikTok token 托管 · 加密存储</p></body></html>`,
     { status, headers: { "Content-Type": "text/html; charset=utf-8" } }
   );
 }
@@ -42,8 +41,12 @@ function json(obj, status = 200) {
 }
 function b64e(s) { return btoa(unescape(encodeURIComponent(s))); }
 function b64d(s) { return decodeURIComponent(escape(atob(s))); }
+function hex(n = 16) {
+  const b = crypto.getRandomValues(new Uint8Array(n));
+  return Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
+}
 
-/* ---------- AES-GCM 加解密（WebCrypto，Cloudflare Workers 原生支持，无需外部库） ---------- */
+/* ---------- AES-GCM 加解密（Workers 原生 WebCrypto） ---------- */
 function b64ToBytes(s) {
   const bin = atob(s);
   const out = new Uint8Array(bin.length);
@@ -58,7 +61,6 @@ function bytesToB64(buf) {
 }
 async function encKey(env) {
   if (!env.WORKER_KEY) throw new Error("WORKER_KEY not configured");
-  // 混合两个已配置的变量做密钥材料；任一都不存在于公开仓库中
   const material = `${env.WORKER_KEY}|${env.TT_APP_SECRET || ""}|tiktok-token-v1`;
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(material));
   return crypto.subtle.importKey("raw", digest, { name: "AES-GCM" }, false, ["encrypt", "decrypt"]);
@@ -83,7 +85,7 @@ async function decryptPayload(stored, env) {
   return new TextDecoder().decode(pt);
 }
 
-/* ---------- GitHub 仓库文件读写（保持不变） ---------- */
+/* ---------- GitHub 仓库文件读写 ---------- */
 async function ghGet(path, pat) {
   const r = await fetch(`${GH_API}/repos/${REPO}/contents/${path}`, {
     headers: { Authorization: `Bearer ${pat}`, Accept: "application/vnd.github+json" },
@@ -109,6 +111,74 @@ async function ghPut(path, b64, pat) {
   if (!r.ok) throw new Error("gh put " + r.status);
 }
 
+/* ---------- token 存储 / OAuth ---------- */
+async function readStore(env) {
+  const txt = await ghGet(TOKEN_PATH, env.GH_PAT);
+  return JSON.parse(await decryptPayload(txt, env));
+}
+async function writeStore(obj, env) {
+  const stored = await encryptPayload(JSON.stringify(obj), env);
+  await ghPut(TOKEN_PATH, b64e(stored), env.GH_PAT);
+}
+async function exchangeCode(code, env) {
+  const r = await fetch(`${TT_API}/oauth2/access_token/`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ app_id: env.TT_APP_ID, secret: env.TT_APP_SECRET, auth_code: code }),
+  });
+  const j = await r.json();
+  const data = j && j.data;
+  if (!data || !data.access_token) {
+    throw new Error("换取 token 失败：" + JSON.stringify({ code: j && j.code, message: j && j.message }).slice(0, 300));
+  }
+  return data;
+}
+async function doRefresh(env) {
+  if (!env.GH_PAT) return { ok: false, reason: "worker missing GH_PAT" };
+  let obj;
+  try {
+    obj = await readStore(env);
+  } catch (e) {
+    return { ok: false, reason: "读取 token 失败: " + e.message };
+  }
+  const rt = obj.refresh_token;
+  if (!rt) {
+    return { ok: false, reason: "当前应用未下发 refresh_token（未过审），无法自动续期；请访问 /login 重新授权" };
+  }
+  try {
+    const r = await fetch(`${TT_API}/oauth2/refresh_token/`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        app_id: env.TT_APP_ID,
+        secret: env.TT_APP_SECRET,
+        refresh_token: rt,
+        grant_type: "refresh_token",
+      }),
+    });
+    const j = await r.json();
+    const data = j && j.data;
+    if (!data || !data.access_token) {
+      return { ok: false, reason: "refresh 失败: " + JSON.stringify({ code: j && j.code, message: j && j.message }).slice(0, 300) };
+    }
+    obj = { ...obj, ...data, refreshed_at: new Date().toISOString() };
+    await writeStore(obj, env);
+    return { ok: true, expires_in: data.expires_in || null, refreshed_at: obj.refreshed_at };
+  } catch (e) {
+    return { ok: false, reason: "refresh 异常: " + e.message };
+  }
+}
+function loginUrl(origin, env) {
+  const redirect_uri = `${origin.replace(/\/$/, "")}/callback`;
+  const params = new URLSearchParams({
+    app_id: env.TT_APP_ID || "",
+    state: hex(),
+    redirect_uri,
+    rid: hex(),
+  });
+  return `${TT_AUTH_URL}?${params.toString()}`;
+}
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
@@ -117,24 +187,24 @@ export default {
       return json({ ok: true, service: "tiktok-token-worker", storage: "encrypted", version: ENC_VERSION });
     }
 
+    if (url.pathname === "/login") {
+      if (!env.TT_APP_ID) return html("❌ Worker 未配置 TT_APP_ID", 500);
+      return Response.redirect(loginUrl(url.origin, env), 302);
+    }
+
     if (url.pathname === "/callback") {
       const code = url.searchParams.get("auth_code");
       if (!code) return html("❌ 缺少 auth_code 参数", 400);
-      if (!env.GH_PAT) return html("❌ Worker 未配置 GH_PAT 环境变量（请在 Cloudflare 设置里添加）", 500);
+      if (!env.GH_PAT) return html("❌ Worker 未配置 GH_PAT", 500);
       if (!env.WORKER_KEY) return html("❌ Worker 未配置 WORKER_KEY，无法加密存储", 500);
       try {
-        const r = await fetch(`${TT_API}/oauth2/access_token/`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ app_id: env.TT_APP_ID, secret: env.TT_APP_SECRET, auth_code: code }),
-        });
-        const j = await r.json();
-        const token = j?.data?.access_token;
-        if (!token) return html("❌ 换取 token 失败：" + JSON.stringify(j).slice(0, 400), 500);
-        const plain = JSON.stringify({ access_token: token, updated_at: new Date().toISOString() });
-        const stored = await encryptPayload(plain, env);
-        await ghPut(TOKEN_PATH, b64e(stored), env.GH_PAT);
-        return html("✅ OK — token 已加密保存。可关闭此页面，余额监控将继续运行。", 200);
+        const data = await exchangeCode(code, env);
+        const obj = { ...data, updated_at: new Date().toISOString() };
+        await writeStore(obj, env);
+        const hint = obj.refresh_token
+          ? "已拿到 refresh_token，Cron 将每 12 小时自动续期。"
+          : "未拿到 refresh_token（应用未过审），过期后请访问 /login 重新授权一次。";
+        return html("✅ OK — token 已加密保存。" + hint, 200);
       } catch (e) {
         return html("❌ Worker 错误：" + e.message, 500);
       }
@@ -144,16 +214,30 @@ export default {
       if (url.searchParams.get("key") !== env.WORKER_KEY) return json({ error: "unauthorized" }, 401);
       if (!env.GH_PAT) return json({ error: "worker missing GH_PAT" }, 500);
       try {
-        const txt = await ghGet(TOKEN_PATH, env.GH_PAT);
-        const plain = await decryptPayload(txt, env);
-        const obj = JSON.parse(plain);
+        const obj = await readStore(env);
         if (!obj.access_token) return json({ error: "no token" }, 404);
-        return json({ token: obj.access_token });
+        return json({ token: obj.access_token, expires_at: obj.expires_at || null });
       } catch (e) {
         return json({ error: "no token stored: " + e.message }, 404);
       }
     }
 
+    if (url.pathname === "/refresh") {
+      if (url.searchParams.get("key") !== env.WORKER_KEY) return json({ error: "unauthorized" }, 401);
+      const res = await doRefresh(env);
+      return json(res, res.ok ? 200 : 428);
+    }
+
     return html("未知路径", 404);
+  },
+
+  async scheduled(event, env, ctx) {
+    // Cloudflare Cron：每 12 小时尝试续期；失败只记日志，不阻塞下一次定时任务。
+    ctx.waitUntil(
+      (async () => {
+        const res = await doRefresh(env);
+        console.log("scheduled refresh:", JSON.stringify(res));
+      })()
+    );
   },
 };
