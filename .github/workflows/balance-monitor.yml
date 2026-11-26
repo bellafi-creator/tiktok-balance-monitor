@@ -1,0 +1,55 @@
+name: balance-monitor
+
+on:
+  workflow_dispatch: {}
+  schedule:
+    # 每天 01:00 UTC = 09:00 北京时间（含周末/节假日兜底检查；
+    # 节前/周五安全线上浮逻辑由脚本内置 2026 节假日日历处理）
+    - cron: "0 1 * * *"
+
+permissions:
+  contents: read
+  actions: write
+
+concurrency:
+  group: balance-monitor
+  cancel-in-progress: false
+
+jobs:
+  monitor:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install deps
+        run: pip install -r requirements.txt
+
+      - name: Run balance monitor
+        id: monitor
+        env:
+          TT_APP_ID: ${{ secrets.TT_APP_ID }}
+          TT_APP_SECRET: ${{ secrets.TT_APP_SECRET }}
+          TT_ACCESS_TOKEN: ${{ secrets.TT_ACCESS_TOKEN }}
+          TT_TOKEN_URL: ${{ secrets.TT_TOKEN_URL }}
+          TT_TOKEN_KEY: ${{ secrets.TT_TOKEN_KEY }}
+          FEISHU_BOT_WEBHOOK: ${{ secrets.FEISHU_BOT_WEBHOOK }}
+          FEISHU_GROUP_WEBHOOK: ${{ secrets.FEISHU_GROUP_WEBHOOK }}
+          TZ: Asia/Shanghai
+        run: python src/balance_monitor.py
+        # 告警时退出码为 1，workflow 会显示失败（便于人工留意），
+        # 但飞书消息本身已经送达。
+        continue-on-error: true
+
+      - name: Upload report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: balance-report
+          path: balance_report.json
+          retention-days: 30
