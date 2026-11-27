@@ -86,9 +86,18 @@ async function decryptPayload(stored, env) {
 }
 
 /* ---------- GitHub 仓库文件读写 ---------- */
+// GitHub API 要求带 User-Agent，否则即使 token 正确也会返回 403。
+function ghHeaders(pat) {
+  return {
+    Authorization: `Bearer ${pat}`,
+    Accept: "application/vnd.github+json",
+    "User-Agent": "tiktok-token-worker",
+    "X-GitHub-Api-Version": "2022-11-28",
+  };
+}
 async function ghGet(path, pat) {
   const r = await fetch(`${GH_API}/repos/${REPO}/contents/${path}`, {
-    headers: { Authorization: `Bearer ${pat}`, Accept: "application/vnd.github+json" },
+    headers: ghHeaders(pat),
   });
   if (r.status === 404) throw new Error("not found");
   if (!r.ok) throw new Error("gh get " + r.status);
@@ -98,14 +107,14 @@ async function ghGet(path, pat) {
 async function ghPut(path, b64, pat) {
   let sha = null;
   const head = await fetch(`${GH_API}/repos/${REPO}/contents/${path}`, {
-    headers: { Authorization: `Bearer ${pat}`, Accept: "application/vnd.github+json" },
+    headers: ghHeaders(pat),
   });
   if (head.status === 200) { const hj = await head.json(); sha = hj.sha; }
   const body = { message: "chore: update tiktok token", content: b64, branch: "main" };
   if (sha) body.sha = sha;
   const r = await fetch(`${GH_API}/repos/${REPO}/contents/${path}`, {
     method: "PUT",
-    headers: { Authorization: `Bearer ${pat}`, "Content-Type": "application/json", Accept: "application/vnd.github+json" },
+    headers: { ...ghHeaders(pat), "Content-Type": "application/json" },
     body: JSON.stringify(body),
   });
   if (!r.ok) throw new Error("gh put " + r.status);
