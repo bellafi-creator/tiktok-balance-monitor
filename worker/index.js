@@ -152,7 +152,7 @@ async function doRefresh(env) {
   }
   const rt = obj.refresh_token;
   if (!rt) {
-    return { ok: false, reason: "当前应用未下发 refresh_token（未过审），无法自动续期；请访问 /login 重新授权" };
+    return { ok: false, reason: "Marketing API 广告主 token 本身长期有效、无需续期；如已被撤销授权，请访问 /login 重新授权" };
   }
   try {
     const r = await fetch(`${TT_API}/oauth2/refresh_token/`, {
@@ -211,8 +211,8 @@ export default {
         const obj = { ...data, updated_at: new Date().toISOString() };
         await writeStore(obj, env);
         const hint = obj.refresh_token
-          ? "已拿到 refresh_token，Cron 将每 12 小时自动续期。"
-          : "未拿到 refresh_token（应用未过审），过期后请访问 /login 重新授权一次。";
+          ? "已拿到 refresh_token（账号授权类型），Cron 将每 12 小时自动续期。"
+          : "Marketing API 广告主授权：此 token 长期有效、无需续期；仅当广告主在 TikTok 后台撤销应用授权时，才需访问 /login 重新授权一次。";
         return html("✅ OK — token 已加密保存。" + hint, 200);
       } catch (e) {
         return html("❌ Worker 错误：" + e.message, 500);
