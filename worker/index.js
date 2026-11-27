@@ -17,7 +17,7 @@
  * Worker 环境变量：
  *   TT_APP_ID, TT_APP_SECRET, WORKER_KEY, GH_PAT
  */
-const TT_AUTH_URL = "https://ads.tiktok.com/marketing_api/auth";
+const TT_AUTH_URL = "https://business-api.tiktok.com/portal/auth";
 const TT_API = "https://business-api.tiktok.com/open_api/v1.3";
 const GH_API = "https://api.github.com";
 const REPO = "bellafi-creator/tiktok-script-extractor";
