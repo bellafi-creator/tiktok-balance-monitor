@@ -398,28 +398,17 @@ def main() -> int:
                 f"days_left={days_left:.1f} → {status}")
     except TokenExpiredError as e:
         log(f"⚠️ {e}")
-        log("access_token 已失效，向个人飞书推送重新授权提醒（含手机可点链接）")
-        if webhook:
-            auth_link = ""
-            if app_id and token_url:
-                redirect = f"{token_url.rstrip('/')}/callback"
-                rid = secrets.token_hex(8)
-                auth_link = (
-                    "https://ads.tiktok.com/marketing_api/auth?app_id=" + app_id +
-                    "&state=balance_monitor&redirect_uri=" + quote(redirect, safe="") +
-                    "&rid=" + rid
-                )
-            text = (
-                "🔑 TikTok access_token 已失效（约 24h 过期）\n"
-                f"⏰ {datetime.now():%Y-%m-%d %H:%M}\n\n"
-                "余额监控今早未取到数据。请在电脑上喊我（AI 助手）重新授权一次即可恢复"
-                "（约 1 分钟：点授权链接 → 我更新 token → 自动恢复）。\n\n"
-                "💡 当前用静态 token（约 24h 过期）；想彻底免手动可部署云端 Worker 自动重授权。"
-            )
-            send_feishu(webhook, {"msg_type": "text", "content": {"text": text}})
-            log("已向个人飞书推送重新授权提醒（含授权链接）")
-        else:
-            log("未配置 FEISHU_BOT_WEBHOOK，跳过重新授权提醒")
+        log("access_token 已失效，推送重新授权提醒到群B")
+        from feishu_notify import notify as _notify
+        text = (
+            "🔑 TikTok access_token 已失效\n"
+            f"⏰ {datetime.now():%Y-%m-%d %H:%M}\n\n"
+            "余额监控今早未取到数据。请在电脑上喊我（AI 助手）重新授权一次即可恢复"
+            "（约 1 分钟：点授权链接 → 我更新 token → 自动恢复）。\n\n"
+            "💡 已接入云端 Worker 托管 token；正常情况无需手动重新授权。"
+        )
+        ok = _notify(text, webhook=webhook or group_webhook or None, log=log)
+        log("已推送重新授权提醒到群B" if ok else "重新授权提醒推送失败")
         return 1
 
     # 5. 汇总输出
@@ -436,23 +425,16 @@ def main() -> int:
     log(f"报告已写入 balance_report.json，共 {len(results)} 个账户")
 
     # 6. 推送飞书：
-    #    - 个人机器人：每天固定发送「余额日报」（无论是否告警，确保随时可查余额）
-    #    - 大群机器人：仅在有告警时通报（避免日常刷屏）
-    if webhook:
-        try:
-            send_feishu(webhook, build_daily_msg(results, required_days, extra_days))
-            log("飞书每日余额播报已推送（个人）")
-        except Exception as e:
-            log(f"飞书每日播报推送失败（个人）：{e}")
-    if group_webhook:
-        try:
-            send_feishu(group_webhook, build_daily_msg(results, required_days, extra_days))
-            log("飞书每日余额播报已推送（大群）")
-        except Exception as e:
-            log(f"飞书每日播报推送失败（大群）：{e}")
-    if not webhook and not group_webhook:
-        log("未配置任何飞书 Webhook，跳过推送")
-        return 1 if summary["any_alert"] else 0
+    #    统一由应用机器人发到群B（oc_4267...），每天 09:00 固定播报一次。
+    #    旧 webhook（个人/大群）仅作为兜底，防止机器人不可用时断通知。
+    from feishu_notify import notify as _notify
+    daily_msg = build_daily_msg(results, required_days, extra_days)
+    daily_text = daily_msg["content"]["text"]
+    sent = _notify(daily_text, webhook=webhook or group_webhook or None, log=log)
+    if sent:
+        log("飞书每日余额播报已推送（统一机器人 → 群B）")
+    else:
+        log("飞书余额播报推送失败（机器人与 webhook 均不可用）")
 
     # 7. 告警状态下非零退出，便于 workflow 标记失败
     return 1 if summary["any_alert"] else 0
