@@ -312,6 +312,7 @@ def main() -> int:
                 f"{token_url.rstrip('/')}/token",
                 params={"key": token_key},
                 timeout=30,
+                headers={"User-Agent": "tiktok-token-client/1.0"},
             )
             r.raise_for_status()
             tok = r.json().get("token")
