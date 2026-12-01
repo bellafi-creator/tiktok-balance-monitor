@@ -105,6 +105,10 @@ def holiday_hint(extra_days: int) -> str:
 DEFAULT_ACCOUNTS = [
     {"advertiser_id": "7493492086189113361", "store_id": "7495352939804002843", "name": "US-DrBioCare"},
     {"advertiser_id": "7650062062028439570", "store_id": "7494687738309805944", "name": "MX-BioCare"},
+    # 巴西（2026-12-01 新增）：店铺 DrBioCare.Brazil
+    # 账户 个护-064563-METOO-045864-BX-BJSL-01-SINO-TT-SINO-TT
+    # store_id 由 /gmv_max/store/list/ 于 2026-12-01 解析得到；余额查询仅依赖 advertiser_id。
+    {"advertiser_id": "7711324699114192914", "store_id": "7494860118740796659", "name": "BR-DrBioCare"},
 ]
 
 
