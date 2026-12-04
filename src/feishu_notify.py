@@ -72,6 +72,47 @@ def _send_webhook(webhook, text):
     return True
 
 
+def _send_bot_card(token, chat_id, card):
+    """应用机器人发卡片 2.0：content 必须是卡片 JSON 序列化后的字符串。"""
+    body = json.dumps({
+        "receive_id": chat_id,
+        "msg_type": "interactive",
+        "content": json.dumps(card, ensure_ascii=False),
+    }, ensure_ascii=False).encode("utf-8")
+    req = urllib.request.Request(
+        f"{FEISHU_BASE}/open-apis/im/v1/messages?receive_id_type=chat_id",
+        data=body,
+        headers={
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {token}",
+            "User-Agent": "feishu-notify/1.0",
+        },
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=15) as r:
+        d = json.loads(r.read().decode("utf-8"))
+    if d.get("code") != 0:
+        raise RuntimeError(f"im card send failed: {d.get('code')} {d.get('msg')}")
+    return True
+
+
+def _send_webhook_card(webhook, card):
+    """自定义机器人发卡片：card 字段直接传卡片对象（不是字符串）。"""
+    body = json.dumps({"msg_type": "interactive", "card": card},
+                      ensure_ascii=False).encode("utf-8")
+    req = urllib.request.Request(
+        webhook,
+        data=body,
+        headers={"Content-Type": "application/json", "User-Agent": "feishu-notify/1.0"},
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=15) as r:
+        d = json.loads(r.read().decode("utf-8"))
+    if d.get("code") not in (0, None):
+        raise RuntimeError(f"webhook card send failed: {d.get('code')} {d.get('msg')}")
+    return True
+
+
 def notify(text, webhook=None, log=print):
     """统一发送通知。优先应用机器人 → 群B；失败回退 webhook。返回 True/False。"""
     app_id = os.environ.get("FEISHU_APP_ID", "")
@@ -92,4 +133,35 @@ def notify(text, webhook=None, log=print):
             return True
         except Exception as e:
             log(f"[warn] webhook 通知发送失败: {e}")
+    return False
+
+
+def notify_card(card, webhook=None, log=print, fallback_text=None):
+    """发送飞书卡片 2.0（interactive）。优先应用机器人 → webhook 兜底。
+
+    若两者都失败且提供 fallback_text，则回退为纯文本通知，避免断通知。
+    返回 True/False。
+    """
+    app_id = os.environ.get("FEISHU_APP_ID", "")
+    app_secret = os.environ.get("FEISHU_APP_SECRET", "")
+    chat_id = os.environ.get("FEISHU_NOTIFY_CHAT_ID", "") or DEFAULT_CHAT_ID
+
+    if app_id and app_secret and chat_id:
+        try:
+            token = _tenant_token(app_id, app_secret)
+            _send_bot_card(token, chat_id, card)
+            return True
+        except Exception as e:
+            log(f"[warn] 应用机器人卡片发送失败，尝试 webhook: {e}")
+
+    if webhook:
+        try:
+            _send_webhook_card(webhook, card)
+            return True
+        except Exception as e:
+            log(f"[warn] webhook 卡片发送失败: {e}")
+
+    if fallback_text:
+        log("[warn] 卡片通道均失败，回退纯文本通知")
+        return notify(fallback_text, webhook=webhook, log=log)
     return False
