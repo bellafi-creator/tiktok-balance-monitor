@@ -227,67 +227,95 @@ def get_7d_spend(advertiser_id: str, store_id: str, token: str) -> float:
     return total
 
 
+def _card_markdown(content: str) -> dict:
+    """卡片 2.0 markdown 文本组件。"""
+    return {"tag": "markdown", "content": content}
+
+
+def _build_balance_card(results: list[dict], required_days: int,
+                        extra_days: int, alert_mode: bool = False) -> dict:
+    """构建飞书卡片 2.0：顶部汇总 + table 表格 + 底部说明。"""
+    alert_n = sum(1 for r in results if r["alert"])
+    total_bal = sum(r["balance"] for r in results)
+    total_topup = sum(r["topup"] for r in results if r["alert"])
+    cur = results[0].get("currency", "USD") if results else "USD"
+    now = datetime.now().strftime("%Y-%m-%d %H:%M")
+
+    template = "red" if alert_mode else "blue"
+    title = "🚨 TikTok 广告余额告警" if alert_mode else "📊 TikTok 每日余额播报"
+    header = {"template": template, "title": {"tag": "plain_text", "content": title}}
+
+    elements = []
+    dot = "🔴" if alert_n else "🟢"
+    summary = (
+        f"**{dot} 告警账户 {alert_n} 个**　　**💰 总余额 {cur} {total_bal:,.2f}**　　"
+        f"**⚠️ 待充值 {cur} {total_topup:,.0f}**\n"
+        f"⏰ {now}（北京时间）　|　口径：余额 < 近7天日均消耗 × {required_days} 天"
+    )
+    elements.append(_card_markdown(summary))
+    if extra_days > 0:
+        elements.append(_card_markdown(
+            f"🔔 明起 {extra_days} 天为周末/法定节假日，安全线已上浮提前预防"))
+
+    columns = [
+        {"name": "account", "display_name": "账户", "data_type": "text", "width": "140px"},
+        {"name": "balance", "display_name": "当前余额", "data_type": "number",
+         "format": {"precision": 2, "separator": True}, "width": "100px",
+         "horizontal_align": "right"},
+        {"name": "avg", "display_name": "日均消耗", "data_type": "number",
+         "format": {"precision": 2, "separator": True}, "width": "90px",
+         "horizontal_align": "right"},
+        {"name": "safety", "display_name": f"安全线({required_days}天)", "data_type": "number",
+         "format": {"precision": 2, "separator": True}, "width": "110px",
+         "horizontal_align": "right"},
+        {"name": "status", "display_name": "状态", "data_type": "options", "width": "80px"},
+        {"name": "advice", "display_name": "可撑/需充值", "data_type": "text", "width": "130px",
+         "horizontal_align": "right"},
+    ]
+    rows = []
+    for r in results:
+        if r["alert"]:
+            status = [{"text": "不足", "color": "red"}]
+            advice = f"{r['days_left']:.1f}天 / +{r['topup']:,.0f}"
+        else:
+            status = [{"text": "充足", "color": "green"}]
+            advice = "—"
+        rows.append({
+            "account": r["name"],
+            "balance": round(r["balance"], 2),
+            "avg": round(r["avg_daily_spend"], 2),
+            "safety": round(r["safety_line"], 2),
+            "status": status,
+            "advice": advice,
+        })
+    table = {
+        "tag": "table",
+        "page_size": 10,
+        "row_height": "auto",
+        "header_style": {"text_align": "left", "background_style": "grey",
+                         "text_color": "default", "bold": True},
+        "columns": columns,
+        "rows": rows,
+    }
+    elements.append(table)
+
+    if alert_mode:
+        elements.append(_card_markdown("**💡 请及时充值，避免账户因余额不足而停投！**"))
+    else:
+        elements.append(_card_markdown("✅ 本播报由余额监控每日自动发送（仅供参考）"))
+
+    return {"schema": "2.0", "header": header, "body": {"elements": elements}}
+
+
 def build_feishu_msg(results: list[dict], any_alert: bool, required_days: int,
                      extra_days: int, group_mode: bool = False) -> dict:
-    title = "🚨 TikTok 广告账户余额告警" if not group_mode else "🚨 TikTok 广告余额告警（大群通报）"
-    lines = [
-        title,
-        f"⏰ {datetime.now():%Y-%m-%d %H:%M}（北京时间）",
-        f"口径：余额 < 近7天日均消耗 × {required_days} 天",
-    ]
-    if extra_days > 0:
-        lines.append(f"🔔 明起 {extra_days} 天为周末/法定节假日，无法充值，安全线已上浮提前预防！")
-    lines.append("━━━━━━━━━━━━━━━━")
-    for r in results:
-        flag = "⚠️ 余额不足" if r["alert"] else "✅ 余额充足"
-        seg = (
-            f"▍{r['name']}（{r['currency']}）\n"
-            f"  当前余额：{r['balance']:,.2f}\n"
-            f"  近7天日均消耗：{r['avg_daily_spend']:,.2f}\n"
-            f"  安全线（{required_days}天）：{r['safety_line']:,.2f}\n"
-            f"  {flag}"
-        )
-        if r["alert"]:
-            seg += f"\n  可撑约 {r['days_left']:.1f} 天，需充值约 {r['topup']:,.0f} 才够 {required_days} 天"
-        lines.append(seg)
-        lines.append("────")
-    if any_alert:
-        lines.append("💡 请及时充值，避免账户因余额不足而停投！")
-    return {
-        "msg_type": "text",
-        "content": {"text": "\n".join(lines)},
-    }
+    """余额告警（卡片消息）。"""
+    return _build_balance_card(results, required_days, extra_days, alert_mode=True)
 
 
 def build_daily_msg(results: list[dict], required_days: int, extra_days: int) -> dict:
-    """每日余额播报（固定推送个人飞书，确保随时可查余额）。"""
-    title = "📊 TikTok 每日余额播报"
-    lines = [
-        title,
-        f"⏰ {datetime.now():%Y-%m-%d %H:%M}（北京时间）",
-        f"口径：余额 < 近7天日均消耗 × {required_days} 天",
-    ]
-    if extra_days > 0:
-        lines.append(f"🔔 明起 {extra_days} 天为周末/法定节假日，安全线已上浮提前预防")
-    lines.append("━━━━━━━━━━━━━━━━━━")
-    for r in results:
-        flag = "⚠️ 余额不足" if r["alert"] else "✅ 余额充足"
-        seg = (
-            f"▍{r['name']}（{r['currency']}）\n"
-            f"  当前余额：{r['balance']:,.2f}\n"
-            f"  近7天日均消耗：{r['avg_daily_spend']:,.2f}\n"
-            f"  安全线（{required_days}天）：{r['safety_line']:,.2f}\n"
-            f"  {flag}"
-        )
-        if r["alert"]:
-            seg += f"\n  可撑约 {r['days_left']:.1f} 天，需充值约 {r['topup']:,.0f} 才够 {required_days} 天"
-        lines.append(seg)
-        lines.append("────")
-    lines.append("✅ 本播报由余额监控每日自动发送（仅供参考）")
-    return {
-        "msg_type": "text",
-        "content": {"text": "\n".join(lines)},
-    }
+    """每日余额播报（卡片消息，表格呈现）。"""
+    return _build_balance_card(results, required_days, extra_days, alert_mode=False)
 
 
 def send_feishu(webhook: str, msg: dict) -> None:
@@ -431,12 +459,26 @@ def main() -> int:
     # 6. 推送飞书：
     #    统一由应用机器人发到群B（oc_4267...），每天 09:00 固定播报一次。
     #    旧 webhook（个人/大群）仅作为兜底，防止机器人不可用时断通知。
-    from feishu_notify import notify as _notify
-    daily_msg = build_daily_msg(results, required_days, extra_days)
-    daily_text = daily_msg["content"]["text"]
-    sent = _notify(daily_text, webhook=webhook or group_webhook or None, log=log)
+    from feishu_notify import notify as _notify, notify_card as _notify_card
+    daily_card = build_daily_msg(results, required_days, extra_days)
+    # 兜底文本：卡片双通道均失败时仍保证播报送达
+    alert_n = sum(1 for r in results if r["alert"])
+    total_bal = sum(r["balance"] for r in results)
+    total_topup = sum(r["topup"] for r in results if r["alert"])
+    fallback = (
+        f"📊 TikTok 每日余额播报（卡片降级）\n"
+        f"告警 {alert_n} 个 / 总余额 {total_bal:,.2f} / 待充值 {total_topup:,.0f}\n"
+        + "\n".join(
+            f"{r['name']}: 余额 {r['balance']:,.2f} / 日均 {r['avg_daily_spend']:,.2f} "
+            f"/ 安全线 {r['safety_line']:,.2f} / "
+            + ("不足" if r["alert"] else "充足")
+            for r in results
+        )
+    )
+    sent = _notify_card(daily_card, webhook=webhook or group_webhook or None,
+                        log=log, fallback_text=fallback)
     if sent:
-        log("飞书每日余额播报已推送（统一机器人 → 群B）")
+        log("飞书每日余额播报已推送（卡片 → 群B）")
     else:
         log("飞书余额播报推送失败（机器人与 webhook 均不可用）")
 
