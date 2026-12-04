@@ -10,7 +10,8 @@ TikTok 广告账户余额监控（US / MX 双店铺）
      - 周末 / 法定节假日前夕自动上浮：安全天数 = 14 + 距下一个可操作日的天数
      （例如周五按 16 天算；国庆前最后工作日按 21 天算，提前预防假期断粮）
   4. 当前余额 < 安全线 → 标记 ALERT
-  5. 推送飞书：个人机器人每天固定发「余额日报」（随时可查）；大群仅在有告警时通报
+  5. 推送飞书：应用机器人每天 09:00 向余额播报群发一次「余额日报」；
+     低余额告警由独立的 balance_alert.py 按状态变化推送，避免重复刷屏。
 
 Token 获取（access_token 仅 24h 有效，且 TikTok REST API 不发 refresh_token）：
   1) 优先从托管 OAuth Worker 拉取最新 token（TT_TOKEN_URL + TT_TOKEN_KEY）。
@@ -27,8 +28,7 @@ Token 获取（access_token 仅 24h 有效，且 TikTok REST API 不发 refresh_
   TT_TOKEN_KEY         Worker 的 WORKER_KEY（与 Worker 端一致）
   TT_REFRESH_TOKEN     App 过审后 oauth 下发的 refresh_token（自动续期用，可选）
   TT_ACCESS_TOKEN       兜底用 access token（未配 refresh_token 或刷新失败时回退）
-  FEISHU_BOT_WEBHOOK    飞书自定义机器人 Webhook URL（个人通知）
-  FEISHU_GROUP_WEBHOOK  飞书大群机器人 Webhook URL（可选，配置后告警同时发大群）
+  （旧 webhook 兜底已关闭：FEISHU_BOT_WEBHOOK / FEISHU_GROUP_WEBHOOK 不再注入）
 """
 import json
 import os
@@ -459,7 +459,7 @@ def main() -> int:
     # 6. 推送飞书：
     #    统一由应用机器人发到余额播报群（chat_id 由 FEISHU_NOTIFY_CHAT_ID 指定），
     #    每天 09:00 固定播报一次。
-    #    旧 webhook（个人/大群）仅作为兜底，防止机器人不可用时断通知。
+    #    webhook 兜底已关闭，仅应用机器人发到余额播报群。
     from feishu_notify import notify as _notify, notify_card as _notify_card
     daily_card = build_daily_msg(results, required_days, extra_days)
     # 兜底文本：卡片双通道均失败时仍保证播报送达
@@ -481,7 +481,7 @@ def main() -> int:
     if sent:
         log("飞书每日余额播报已推送（卡片 → 余额播报群）")
     else:
-        log("飞书余额播报推送失败（机器人与 webhook 均不可用）")
+        log("飞书余额播报推送失败（应用机器人不可用）")
 
     # 7. 告警状态下非零退出，便于 workflow 标记失败
     return 1 if summary["any_alert"] else 0
