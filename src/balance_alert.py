@@ -9,7 +9,8 @@ TikTok 广告余额「状态变化」告警
   - 每次运行查询 US / MX / BR 三个账户，口径与每日播报完全一致：
       安全线 = 近7天日均消耗 × (14 + 周末/节假日提前天数)
       余额 < 安全线 → 状态「不足」
-  - 仅当账户状态从「充足」变为「不足」时推送一条红色告警卡片。
+  - 仅当账户状态从「充足」变为「不足」时推送红色告警卡片。
+  - 每天最多推送 1 条告警：同一天内后续状态翻转只更新状态，不再发消息。
   - 状态持久化在 state/alert_state.json，由 workflow 提交回仓库，跨运行去重。
   - 首次运行只初始化状态，不推送告警，避免把存量不足账户全部刷屏。
   - 不再使用 webhook 兜底，所有消息仅由应用机器人发到 FEISHU_NOTIFY_CHAT_ID。
@@ -195,13 +196,21 @@ def main() -> int:
         log("无新增不足账户，未推送告警")
         return 0
 
-    log(f"新增不足账户：{newly_alerted}，推送告警卡片")
+    today_str = datetime.now(BJ_TZ).date().isoformat()
+    if state.get("__last_alert_date") == today_str:
+        log("今日已发送过余额告警，按每天 1 条上限跳过，仅更新账户状态")
+        return 0
+
+    log(f"今日首次新增不足账户：{newly_alerted}，推送告警卡片")
     card = build_feishu_msg(results, True, required_days, extra_days)
     card["body"]["elements"].insert(
         1,
         {"tag": "markdown", "content": f"🔔 本次新增不足：{'、'.join(newly_alerted)}"},
     )
     ok = notify_card(card, log=log)
+    if ok:
+        state["__last_alert_date"] = today_str
+        save_state(state)
     log("余额告警卡片已推送" if ok else "余额告警卡片推送失败")
     return 0 if ok else 1
 
