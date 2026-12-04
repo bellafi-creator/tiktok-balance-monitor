@@ -1,15 +1,13 @@
 name: balance-monitor
 
 on:
+  # 唯一自动触发源：cron-job.org 任务 8948480，每天 09:00（北京时间）。
+  # GitHub Actions schedule 已移除，避免同一天重复播报。
   workflow_dispatch: {}
-  schedule:
-    # 每天 01:00 UTC = 09:00 北京时间（含周末/节假日兜底检查；
-    # 节前/周五安全线上浮逻辑由脚本内置 2026 节假日日历处理）
-    - cron: "0 1 * * *"
 
 permissions:
   contents: read
-  actions: write
+  actions: read
 
 concurrency:
   group: balance-monitor
@@ -40,9 +38,7 @@ jobs:
           TT_TOKEN_KEY: ${{ secrets.TT_TOKEN_KEY }}
           FEISHU_APP_ID: ${{ secrets.FEISHU_APP_ID }}
           FEISHU_APP_SECRET: ${{ secrets.FEISHU_APP_SECRET }}
-          FEISHU_BOT_WEBHOOK: ${{ secrets.FEISHU_BOT_WEBHOOK }}
-          FEISHU_GROUP_WEBHOOK: ${{ secrets.FEISHU_GROUP_WEBHOOK }}
-          # 余额播报目标群（不再使用 feishu_notify.py 的默认旧群）
+          # 余额播报目标群；webhook 兜底已关闭，不再向旧群发送
           FEISHU_NOTIFY_CHAT_ID: oc_259047393dacc5e0183c3ed6c1f6ce59
           TZ: Asia/Shanghai
         run: python src/balance_monitor.py
