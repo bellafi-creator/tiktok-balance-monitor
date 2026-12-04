@@ -42,6 +42,8 @@ jobs:
           FEISHU_APP_SECRET: ${{ secrets.FEISHU_APP_SECRET }}
           FEISHU_BOT_WEBHOOK: ${{ secrets.FEISHU_BOT_WEBHOOK }}
           FEISHU_GROUP_WEBHOOK: ${{ secrets.FEISHU_GROUP_WEBHOOK }}
+          # 余额播报目标群（不再使用 feishu_notify.py 的默认旧群）
+          FEISHU_NOTIFY_CHAT_ID: oc_259047393dacc5e0183c3ed6c1f6ce59
           TZ: Asia/Shanghai
         run: python src/balance_monitor.py
         # 告警时退出码为 1，workflow 会显示失败（便于人工留意），
