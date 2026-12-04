@@ -1,0 +1,52 @@
+name: balance-alert
+
+on:
+  # 唯一自动触发源：cron-job.org 小时任务，每小时第 10 分钟调用。
+  workflow_dispatch: {}
+
+permissions:
+  contents: write
+
+concurrency:
+  group: balance-alert
+  cancel-in-progress: false
+
+jobs:
+  alert:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install deps
+        run: pip install -r requirements.txt
+
+      - name: Run balance alert
+        env:
+          TT_APP_ID: ${{ secrets.TT_APP_ID }}
+          TT_APP_SECRET: ${{ secrets.TT_APP_SECRET }}
+          TT_ACCESS_TOKEN: ${{ secrets.TT_ACCESS_TOKEN }}
+          TT_TOKEN_URL: ${{ secrets.TT_TOKEN_URL }}
+          TT_TOKEN_KEY: ${{ secrets.TT_TOKEN_KEY }}
+          FEISHU_APP_ID: ${{ secrets.FEISHU_APP_ID }}
+          FEISHU_APP_SECRET: ${{ secrets.FEISHU_APP_SECRET }}
+          FEISHU_NOTIFY_CHAT_ID: oc_259047393dacc5e0183c3ed6c1f6ce59
+          TZ: Asia/Shanghai
+        run: python src/balance_alert.py
+        continue-on-error: true
+
+      - name: Persist alert state
+        if: always()
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add state/alert_state.json 2>/dev/null || true
+          if ! git diff --cached --quiet; then
+            git commit -m "chore: update balance alert state"
+            git push
+          fi
