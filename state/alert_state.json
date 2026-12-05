@@ -1,18 +1,18 @@
 {
   "US-DrBioCare": {
-    "alert": false,
-    "updated_at": "2026-12-06T05:10:38+08:00",
-    "since": "2026-12-06T00:10:38+08:00"
+    "alert": true,
+    "updated_at": "2026-12-06T06:10:40+08:00",
+    "since": "2026-12-06T06:10:40+08:00"
   },
   "MX-BioCare": {
     "alert": false,
-    "updated_at": "2026-12-06T05:10:38+08:00",
+    "updated_at": "2026-12-06T06:10:40+08:00",
     "since": "2026-12-06T00:10:38+08:00"
   },
   "BR-DrBioCare": {
     "alert": false,
-    "updated_at": "2026-12-06T05:10:38+08:00",
+    "updated_at": "2026-12-06T06:10:40+08:00",
     "since": "2026-12-04T11:40:04+08:00"
   },
-  "__last_alert_date": "2026-12-05"
+  "__last_alert_date": "2026-12-06"
 }
